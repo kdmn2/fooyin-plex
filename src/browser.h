@@ -6,6 +6,8 @@
 #include <gui/fywidget.h>
 
 #include <functional>
+#include <map>
+#include <vector>
 
 class QComboBox;
 class QLabel;
@@ -59,6 +61,9 @@ private:
 
     void updateState();
     void loadLibraries();
+    void fillServers();
+    void fillLibraries();
+    void selectLibrary();
     void reload();
     void fetchChildren(QStandardItem* item);
     void fillChildren(QStandardItem* parent, const std::vector<Item>& items);
@@ -75,6 +80,7 @@ private:
     Fooyin::CurrentPlaylistController* m_playlistController;
     std::function<void()> m_openSettings;
 
+    QComboBox* m_server;
     QComboBox* m_library;
     QComboBox* m_view;
     QToolButton* m_refresh;
@@ -88,6 +94,8 @@ private:
     QString m_sectionKey;
     //! Library to select once libraries are loaded, from the saved layout
     QString m_savedLibrary;
+    //! Music libraries of each reachable server, by machine identifier
+    std::map<QString, std::vector<Section>> m_sections;
     quint64 m_loadGeneration{0};
 };
 } // namespace Plex

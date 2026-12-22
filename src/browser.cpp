@@ -168,6 +168,7 @@ Browser::Browser(Client* client, Fooyin::PlaylistInteractor* playlistInteractor,
     , m_playlistInteractor{playlistInteractor}
     , m_playlistController{playlistController}
     , m_openSettings{std::move(openSettings)}
+    , m_server{new QComboBox(this)}
     , m_library{new QComboBox(this)}
     , m_view{new QComboBox(this)}
     , m_refresh{new QToolButton(this)}
@@ -182,6 +183,10 @@ Browser::Browser(Client* client, Fooyin::PlaylistInteractor* playlistInteractor,
     m_library->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_library->setMinimumContentsLength(8);
     m_library->setToolTip(tr("Plex library"));
+    m_server->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_server->setMinimumContentsLength(8);
+    m_server->setToolTip(tr("Plex server"));
+    m_server->hide();
     m_view->addItem(tr("Artists"));
     m_view->addItem(tr("Albums"));
     m_view->addItem(tr("Playlists"));
@@ -210,6 +215,7 @@ Browser::Browser(Client* client, Fooyin::PlaylistInteractor* playlistInteractor,
 
     auto* top = new QHBoxLayout();
     top->setContentsMargins(0, 0, 0, 0);
+    top->addWidget(m_server, 1);
     top->addWidget(m_library, 1);
     top->addWidget(m_view);
     top->addWidget(m_refresh);
@@ -223,12 +229,11 @@ Browser::Browser(Client* client, Fooyin::PlaylistInteractor* playlistInteractor,
     layout->addWidget(m_tree, 1);
 
     QObject::connect(m_client, &Client::stateChanged, this, &Browser::updateState);
-    QObject::connect(m_library, &QComboBox::currentIndexChanged, this, [this] {
-        const QStringList parts = m_library->currentData().toString().split(u'/');
-        m_machineId             = parts.value(0);
-        m_sectionKey            = parts.value(1);
-        reload();
+    QObject::connect(m_server, &QComboBox::currentIndexChanged, this, [this] {
+        fillLibraries();
+        selectLibrary();
     });
+    QObject::connect(m_library, &QComboBox::currentIndexChanged, this, &Browser::selectLibrary);
     QObject::connect(m_view, &QComboBox::currentIndexChanged, this, &Browser::reload);
     QObject::connect(m_refresh, &QToolButton::clicked, this, &Browser::reload);
     QObject::connect(m_search, &QLineEdit::textChanged, m_proxy, &QSortFilterProxyModel::setFilterFixedString);
@@ -287,6 +292,9 @@ void Browser::updateState()
             showMessage(tr("Loading…"));
             return;
         case Session::State::SignedOut:
+            m_sections.clear();
+            m_server->clear();
+            m_server->hide();
             m_library->clear();
             m_model->clear();
             showMessage(tr("Sign in to Plex to browse your music."), true);
@@ -299,6 +307,9 @@ void Browser::updateState()
     }
 
     if(session->endpoints().empty()) {
+        m_sections.clear();
+        m_server->clear();
+        m_server->hide();
         m_library->clear();
         m_model->clear();
         const QString error = m_client->lastError();
@@ -334,23 +345,8 @@ void Browser::loadLibraries()
                     return;
                 }
 
-                const bool manyServers = endpoints.size() > 1;
-                const QSignalBlocker blocker{m_library};
-                m_library->clear();
-                std::vector<QString> order;
-                for(const auto& server : m_client->servers()) {
-                    if(pending->sections.contains(server.machineId)) {
-                        order.push_back(server.machineId);
-                    }
-                }
-                for(const auto& id : order) {
-                    for(const auto& section : pending->sections.at(id)) {
-                        const QString label
-                            = manyServers ? u"%1 (%2)"_s.arg(section.title, endpoints.at(id).name) : section.title;
-                        m_library->addItem(label, QString{id + u'/' + section.key});
-                    }
-                }
-
+                m_sections = std::move(pending->sections);
+                fillServers();
                 if(m_library->count() == 0) {
                     m_machineId.clear();
                     m_sectionKey.clear();
@@ -358,14 +354,63 @@ void Browser::loadLibraries()
                     showMessage(tr("No music libraries were found on your Plex servers."));
                     return;
                 }
-                const int saved = m_library->findData(m_savedLibrary);
-                m_library->setCurrentIndex(std::max(saved, 0));
-                const QStringList parts = m_library->currentData().toString().split(u'/');
-                m_machineId             = parts.value(0);
-                m_sectionKey            = parts.value(1);
-                reload();
+                selectLibrary();
             });
     }
+}
+
+void Browser::fillServers()
+{
+    const QString wanted = m_savedLibrary.section(u'/', 0, 0);
+
+    const QSignalBlocker blocker{m_server};
+    m_server->clear();
+    const auto endpoints = m_client->session()->endpoints();
+    for(const auto& server : m_client->servers()) {
+        const auto it = m_sections.find(server.machineId);
+        if(it != m_sections.end() && !it->second.empty() && endpoints.contains(server.machineId)) {
+            m_server->addItem(endpoints.at(server.machineId).name, server.machineId);
+        }
+    }
+    m_server->setCurrentIndex(std::max(m_server->findData(wanted), 0));
+    m_server->setVisible(m_server->count() > 1);
+    fillLibraries();
+}
+
+void Browser::fillLibraries()
+{
+    const QString machineId = m_server->currentData().toString();
+    const QString wanted    = m_savedLibrary.section(u'/', 0, 0) == machineId ? m_savedLibrary.section(u'/', 1) : QString{};
+
+    const QSignalBlocker blocker{m_library};
+    m_library->clear();
+    const auto it = m_sections.find(machineId);
+    if(it == m_sections.end()) {
+        return;
+    }
+    int music{-1};
+    for(const auto& section : it->second) {
+        const QString title = section.title.trimmed();
+        m_library->addItem(title.isEmpty() ? tr("Library %1").arg(section.key) : title, section.key);
+        if(music < 0 && title.contains(u"music"_s, Qt::CaseInsensitive)) {
+            music = m_library->count() - 1;
+        }
+    }
+    int index = m_library->findData(wanted);
+    if(index < 0) {
+        index = std::max(music, 0);
+    }
+    m_library->setCurrentIndex(index);
+}
+
+void Browser::selectLibrary()
+{
+    m_machineId  = m_server->currentData().toString();
+    m_sectionKey = m_library->currentData().toString();
+    if(!m_machineId.isEmpty() && !m_sectionKey.isEmpty()) {
+        m_savedLibrary = m_machineId + u'/' + m_sectionKey;
+    }
+    reload();
 }
 
 void Browser::reload()
